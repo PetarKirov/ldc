@@ -35,6 +35,7 @@
 #include "gen/tollvm.h"
 #include "ir/irfunction.h"
 #include "ir/irmodule.h"
+#include "ir/irvar.h"
 #include "llvm/IR/CFG.h"
 #include "llvm/IR/InlineAsm.h"
 #include "llvm/Support/Casting.h"
@@ -220,14 +221,23 @@ public:
           DValue *dval = toElem(stmt->exp);
 
           // if the return expression comma-ends with the NRVO or __result var,
-          // the return value was already constructed in-place too
+          // the return value was already constructed in-place too - unless
+          // __result isn't an alias for the hidden return value, but lives
+          // in a GC closure (see isNRVOVar() in gen/nested.cpp)
           Expression *tail = stmt->exp;
           if (auto ce = tail->isCommaExp())
             tail = ce->getTail();
-          if (auto ve = tail->isVarExp())
-            if (auto vd = ve->var->isVarDeclaration())
-              if (vd->isResult() || (fd->isNRVO() && fd->nrvo_var == vd))
+          if (auto ve = tail->isVarExp()) {
+            if (auto vd = ve->var->isVarDeclaration()) {
+              if (fd->isNRVO() && fd->nrvo_var == vd) {
                 constructed = true;
+              } else if (vd->isResult()) {
+                // a ref __result is bound to the NRVO variable
+                constructed = vd->isReference() ||
+                              getIrLocal(vd)->value == sretPointer;
+              }
+            }
+          }
 
           // else store it to the caller-allocated memory
           if (!constructed) {
