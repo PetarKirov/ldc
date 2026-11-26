@@ -30,6 +30,10 @@
  * once. They do not exist, so the rule is not meant for a makefile. The
  * C preprocessor's `#include` searches are not covered.
  *
+ * `-makedeps-probes` writes the same set compactly, as the searches that
+ * probed it: the search roots in order, and per lookup the root and candidate
+ * it resolved to (see `writeMakeDepsProbes`).
+ *
  * Copyright:   Copyright (C) 1999-2026 by The D Language Foundation, All Rights Reserved
  * License:     $(LINK2 https://www.boost.org/LICENSE_1_0.txt, Boost License 1.0)
  * Source:      $(LINK2 https://github.com/dlang/dmd/blob/master/compiler/src/dmd/deps.d, makedeps.d)
@@ -159,6 +163,9 @@ else
  * A path already recorded is not recorded again.
  * Params:
  *   path = the probed path, as the search combined it
+ *   verbatim = whether `-makedeps-probes` lists the path as it is (an
+ *              `absent` entry), rather than through an import search's
+ *              `probe` or `string` entry
  */
 extern (C++) void addAbsentDep(const(char)* path) nothrow
 {
@@ -166,7 +173,7 @@ extern (C++) void addAbsentDep(const(char)* path) nothrow
 }
 
 /// ditto
-extern (D) void addAbsentDep(const(char)[] path) nothrow
+extern (D) void addAbsentDep(const(char)[] path, bool verbatim = true) nothrow
 {
     import dmd.globals : global;
     import dmd.root.rmem : xarraydup;
@@ -174,6 +181,8 @@ extern (D) void addAbsentDep(const(char)[] path) nothrow
     __gshared StringTable!bool recorded;
     __gshared bool initialized;
 
+    if (verbatim && global.params.makeDepsProbes.doOutput)
+        probes.absent.add("absent ", path);
     if (!global.params.makeDepsAbsent.doOutput)
         return;
     if (!initialized)
@@ -188,7 +197,8 @@ extern (D) void addAbsentDep(const(char)[] path) nothrow
 
 /**
  * Record, for `-makedeps-absent`, the candidates a string import probed
- * along the `-J` paths before the one it resolved to
+ * along the `-J` paths before the one it resolved to, and for
+ * `-makedeps-probes`, the `-J` path it resolved at
  * Params:
  *   name = the file name of the import expression
  *   resolved = the path it resolved to, or `null` if the search failed
@@ -197,19 +207,176 @@ void addAbsentStringImportCandidates(const(char)[] name, const(char)[] resolved)
 {
     import dmd.globals : global;
 
-    if (!global.params.makeDepsAbsent.doOutput)
+    if (!global.params.makeDepsAbsent.doOutput && !global.params.makeDepsProbes.doOutput)
         return;
-    foreach (path; global.filePath[])
+    ptrdiff_t found = -1;
+    foreach (i, path; global.filePath[])
     {
         const candidate = FileName.combine(path.toDString, name);
         const isResolved = candidate == resolved;
         if (!isResolved)
-            addAbsentDep(candidate);
+            addAbsentDep(candidate, false);
         if (candidate.ptr != name.ptr && candidate.ptr != resolved.ptr)
             FileName.free(candidate.ptr);
         if (isResolved)
+        {
+            found = i;
             break;
+        }
     }
+    if (global.params.makeDepsProbes.doOutput)
+    {
+        OutBuffer entry;
+        entry.writestring("string ");
+        writeIndex(entry, found);
+        entry.writeByte(' ');
+        probes.strings.add(entry[], name);
+    }
+}
+
+/**
+ * Record, for `-makedeps-probes`, where a module search resolved
+ * Params:
+ *   filename = the file name the search was given, as
+ *              `FileManager.lookForSourceFile` takes it
+ *   root = the index of the import path the search resolved in, the number
+ *          of import paths for the working directory, or -1 if it failed
+ *   candidate = the index of the candidate it resolved to, in the order of
+ *               `writeModuleCandidates`, or -1 if it failed
+ */
+void addModuleProbe(const(char)[] filename, ptrdiff_t root, ptrdiff_t candidate) nothrow
+{
+    import dmd.globals : global;
+
+    if (!global.params.makeDepsProbes.doOutput)
+        return;
+    const name = FileName.sansExt(filename);
+    OutBuffer entry;
+    entry.writestring("probe ");
+    writeIndex(entry, root);
+    entry.writeByte(' ');
+    writeIndex(entry, candidate);
+    entry.writeByte(' ');
+    probes.modules.add(entry[], name);
+}
+
+/**
+ * Output the searches for the -makedeps-probes switch: the import search
+ * roots and, per module looked up, the root and candidate it resolved to;
+ * the `-J` roots and, per string import, the root it resolved to; and the
+ * absent candidates of other searches. Each entry is a line of fields
+ * separated by single spaces, a path or name the rest of the line:
+ * ---
+ * format 1
+ * candidates .di .d /package.di /package.d .i .h .c
+ * root <path>
+ * probe <R> <C> <module>
+ * probe - - <module>
+ * string-root <path>
+ * string <K> <name>
+ * string - <name>
+ * absent <path>
+ * ---
+ * The `root` entries are the import paths in search order, then `.` for the
+ * working directory, whose candidates are relative. A `probe` names a module
+ * looked up along them, by its file name without extension, once: it
+ * resolved to candidate `C` under root `R`, so the candidates absent are
+ * every candidate under the roots before `R` and those before `C` under
+ * `R`; `-` means every candidate under every root. A candidate is the
+ * module's file name appended with one of the `candidates` and combined
+ * with the root. A `string` entry names a string import resolved at
+ * `string-root` `K`, after the paths `<string-root>/<name>` of the roots
+ * before it; `-` means under every root. `absent` lists, verbatim, every
+ * other path a search found missing. Expanded, the entries give the paths
+ * of `-makedeps-absent`.
+ * Params:
+ *   buf = outbuffer to write into
+ * Returns:
+ *   `null`, or a path containing a newline, which the format cannot hold
+ */
+const(char)[] writeMakeDepsProbes(ref OutBuffer buf) nothrow
+{
+    import dmd.file_manager : writeModuleCandidates;
+    import dmd.globals : global;
+
+    const(char)[] unwritable = probes.unwritable;
+    void writePath(const(char)[] prefix, const(char)[] path)
+    {
+        if (!unwritable && hasNewline(path))
+            unwritable = path;
+        buf.writestring(prefix);
+        buf.writestring(path);
+        buf.writeByte('\n');
+    }
+
+    buf.writestring("format 1\n");
+    buf.writestring("candidates");
+    writeModuleCandidates(buf);
+    buf.writeByte('\n');
+    foreach (entry; global.path[])
+        writePath("root ", entry.path.toDString);
+    writePath("root ", ".");
+    buf.write(probes.modules.lines[]);
+    foreach (path; global.filePath[])
+        writePath("string-root ", path.toDString);
+    buf.write(probes.strings.lines[]);
+    buf.write(probes.absent.lines[]);
+    return unwritable;
+}
+
+/// The entries of one kind of `-makedeps-probes`, each recorded once
+private struct ProbeEntries
+{
+    OutBuffer lines;
+    private StringTable!bool recorded;
+    private bool initialized;
+
+    /// Append the line `prefix ~ path`, unless `path` was recorded before
+    void add(const(char)[] prefix, const(char)[] path) nothrow
+    {
+        import dmd.root.rmem : xarraydup;
+
+        if (!initialized)
+        {
+            recorded._init();
+            initialized = true;
+        }
+        if (recorded.insert(path, true) is null)
+            return; // already recorded
+        if (!probes.unwritable && hasNewline(path))
+            probes.unwritable = path.xarraydup;
+        lines.writestring(prefix);
+        lines.writestring(path);
+        lines.writeByte('\n');
+    }
+}
+
+/// The entries of `-makedeps-probes` recorded while compiling
+private struct Probes
+{
+    ProbeEntries modules;     /// `probe` entries
+    ProbeEntries strings;     /// `string` entries
+    ProbeEntries absent;      /// `absent` entries
+    const(char)[] unwritable; /// the first path recorded containing a newline
+}
+
+private __gshared Probes probes;
+
+private bool hasNewline(const(char)[] path) pure nothrow @nogc @safe
+{
+    foreach (c; path)
+        if (c == '\n')
+            return true;
+    return false;
+}
+
+/// Write `index`, or `-` for a negative one
+private void writeIndex(ref OutBuffer buf, ptrdiff_t index) nothrow
+{
+    if (index < 0)
+        buf.writeByte('-');
+    else
+        buf.print(index);
 }
 
 /**

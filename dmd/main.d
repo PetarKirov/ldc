@@ -1063,6 +1063,21 @@ else
             fatal();
     }
 
+    // Output the searches of the absent candidates, compactly
+    if (params.makeDepsProbes.doOutput)
+    {
+        OutBuffer buf;
+        if (const unwritable = writeMakeDepsProbes(buf))
+        {
+            error(Loc.initial, "cannot write `-makedeps-probes` file `%.*s`: path `%.*s` contains a newline",
+                cast(int) params.makeDepsProbes.name.length, params.makeDepsProbes.name.ptr,
+                cast(int) unwritable.length, unwritable.ptr);
+            fatal();
+        }
+        if (!writeFile(Loc.initial, params.makeDepsProbes.name, buf[]))
+            fatal();
+    }
+
     version (IN_LLVM)
     {
         // Output the digests of what the makefile dependencies held when read

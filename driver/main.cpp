@@ -416,6 +416,12 @@ void parseCommandLine(Strings &sourceFiles) {
   if (!makeDepsAbsent.empty()) {
     global.params.makeDepsAbsent.doOutput = true;
     global.params.makeDepsAbsent.name = opts::dupPathString(makeDepsAbsent);
+  }
+  if (!makeDepsProbes.empty()) {
+    global.params.makeDepsProbes.doOutput = true;
+    global.params.makeDepsProbes.name = opts::dupPathString(makeDepsProbes);
+  }
+  if (!makeDepsAbsent.empty() || !makeDepsProbes.empty()) {
     for (const auto &path : ConfigFile::absentCandidates())
       addAbsentDep(path.c_str());
   }

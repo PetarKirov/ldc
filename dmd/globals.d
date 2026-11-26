@@ -284,6 +284,7 @@ extern (C++) struct Param
     JsonFieldFlags jsonFieldFlags;      // JSON field flags to include
     Output makeDeps;                    // Generate make file dependencies
     Output makeDepsAbsent;              // Generate the absent candidates of makeDeps
+    Output makeDepsProbes;              // Generate the import searches' probes, compactly
     Output mixinOut;                    // write expanded mixins for debugging
     Output moduleDeps;                  // Generate `.deps` module dependencies
 

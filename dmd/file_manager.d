@@ -23,6 +23,48 @@ import dmd.location;
 enum package_d  = "package." ~ mars_ext;
 enum package_di = "package." ~ hdr_ext;
 
+/* The candidates FileManager.lookForSourceFile() probes for a module, in
+ * order: the module file with each of `moduleExtensions`, the package file
+ * of its directory, each of `packageFiles`, then the module file with each of
+ * `importCExtensions`.
+ */
+private immutable string[2] moduleExtensions = [hdr_ext, mars_ext];
+private immutable string[2] packageFiles = [package_di, package_d];
+private immutable string[3] importCExtensions = [i_ext, h_ext, c_ext];
+
+/**
+ * Write the candidates FileManager.lookForSourceFile() probes for a module,
+ * in order, each preceded by a space: the suffix that appended to the
+ * module's file name (without extension) gives the candidate, as
+ * ` .di .d /package.di /package.d .i .h .c`. For `-makedeps-probes`.
+ * Params:
+ *   buf = outbuffer to write into
+ */
+void writeModuleCandidates(ref OutBuffer buf) nothrow
+{
+    version (Windows)
+        enum separator = '\\';
+    else
+        enum separator = '/';
+
+    foreach (ext; moduleExtensions)
+    {
+        buf.writestring(" .");
+        buf.writestring(ext);
+    }
+    foreach (file; packageFiles)
+    {
+        buf.writeByte(' ');
+        buf.writeByte(separator);
+        buf.writestring(file);
+    }
+    foreach (ext; importCExtensions)
+    {
+        buf.writestring(" .");
+        buf.writestring(ext);
+    }
+}
+
 /// Returns: whether a file with `name` is a special "package.d" module
 bool isPackageFileName(scope FileName fileName) nothrow
 {
@@ -176,15 +218,12 @@ nothrow:
         whichPathFoundThis = -1;
 
         // List of extensions to match, in order of precedence.
-        const(char)[][2] extensions = [
-            FileName.forceExt(filename, hdr_ext),
-            FileName.forceExt(filename, mars_ext),
-        ];
-        const(char)[][3] importCextensions = [
-            FileName.forceExt(filename, i_ext),
-            FileName.forceExt(filename, h_ext),
-            FileName.forceExt(filename, c_ext),
-        ];
+        const(char)[][moduleExtensions.length] extensions;
+        foreach (i, ext; moduleExtensions)
+            extensions[i] = FileName.forceExt(filename, ext);
+        const(char)[][importCExtensions.length] importCextensions;
+        foreach (i, ext; importCExtensions)
+            importCextensions[i] = FileName.forceExt(filename, ext);
         scope(exit)
         {
             foreach (ext; extensions)
@@ -203,13 +242,17 @@ nothrow:
          * the file creates it. So the package files count even when
          * mod/ is not a directory. `size_t.max` records every candidate.
          * A null `path` (the working directory) records the relative
-         * candidates.
+         * candidates. For `-makedeps-probes`, those of a search along the
+         * import paths follow from addModuleProbe(); only those of an
+         * absolute `filename` are listed as they are.
          */
+        const searched = !FileName.absolute(filename);
         void recordAbsentCandidates(const char[] path, size_t found)
         {
             import dmd.deps : addAbsentDep;
 
-            if (!global.params.makeDepsAbsent.doOutput)
+            if (!global.params.makeDepsAbsent.doOutput &&
+                !(global.params.makeDepsProbes.doOutput && !searched))
                 return;
 
             size_t index;
@@ -218,7 +261,7 @@ nothrow:
                 if (index++ >= found)
                     return;
                 const candidate = FileName.combine(dir, name);
-                addAbsentDep(candidate);
+                addAbsentDep(candidate, !searched);
                 if (candidate.ptr != name.ptr)
                     FileName.free(candidate.ptr);
             }
@@ -226,8 +269,8 @@ nothrow:
             foreach (ext; extensions)
                 record(path, ext);
             const n = FileName.combine(path, FileName.sansExt(filename));
-            record(n, package_di);
-            record(n, package_d);
+            foreach (file; packageFiles)
+                record(n, file);
             if (n.ptr != filename.ptr)
                 FileName.free(n.ptr);
             foreach (ext; importCextensions)
@@ -235,9 +278,10 @@ nothrow:
         }
 
         /* Search for all combinations of files (mod.di, mod.d, mod/package.d, ...)
-         * within in directory `path`.
+         * within in directory `path`. `found` is set to the index of the
+         * candidate found, in the order of writeModuleCandidates().
          */
-        const(char)[] lookForSourceFileInPath(const char[] path)
+        const(char)[] lookForSourceFileInPath(const char[] path, out size_t found)
         {
             // When checking for modules locally, combine won't allocate a new string.
             bool checkLocal = path is null;
@@ -264,6 +308,7 @@ nothrow:
                 {
                     import dmd.root.rmem : xarraydup;
                     recordAbsentCandidates(path, i);
+                    found = i;
                     return checkLocal ? file.xarraydup : file;
                 }
                 freePath(file);
@@ -277,21 +322,17 @@ nothrow:
                  * Therefore, the result should be: filename/package.d
                  * iff filename/package.d is a file
                  */
-                const ni = FileName.combine(n, package_di);
-                if (FileName.exists(ni) == 1)
+                foreach (i, file; packageFiles)
                 {
-                    recordAbsentCandidates(path, extensions.length);
-                    return ni;
+                    const nf = FileName.combine(n, file);
+                    if (FileName.exists(nf) == 1)
+                    {
+                        recordAbsentCandidates(path, extensions.length + i);
+                        found = extensions.length + i;
+                        return nf;
+                    }
+                    FileName.free(nf.ptr);
                 }
-                FileName.free(ni.ptr);
-
-                const nd = FileName.combine(n, package_d);
-                if (FileName.exists(nd) == 1)
-                {
-                    recordAbsentCandidates(path, extensions.length + 1);
-                    return nd;
-                }
-                FileName.free(nd.ptr);
             }
 
             /* Search for any file with importC extensions after all attempts
@@ -302,7 +343,8 @@ nothrow:
                 if (FileName.exists(file) == 1)
                 {
                     import dmd.root.rmem : xarraydup;
-                    recordAbsentCandidates(path, extensions.length + 2 + i);
+                    recordAbsentCandidates(path, extensions.length + packageFiles.length + i);
+                    found = extensions.length + packageFiles.length + i;
                     return checkLocal ? file.xarraydup : file;
                 }
                 freePath(file);
@@ -311,22 +353,32 @@ nothrow:
             return null;
         }
 
+        import dmd.deps : addModuleProbe;
+
+        size_t found;
         // First see if module is found in any search paths.
-        if (!FileName.absolute(filename))
+        if (searched)
         {
             foreach (pathIndex, entry; pathsInfo)
             {
-                if (auto s = lookForSourceFileInPath(entry.path.toDString()))
+                if (auto s = lookForSourceFileInPath(entry.path.toDString(), found))
                 {
                     whichPathFoundThis = pathIndex;
+                    addModuleProbe(filename, pathIndex, found);
                     return s;
                 }
             }
         }
         // No modules found, check for the module locally.
-        if (auto s = lookForSourceFileInPath(null))
+        if (auto s = lookForSourceFileInPath(null, found))
+        {
+            if (searched)
+                addModuleProbe(filename, pathsInfo.length, found);
             return s;
+        }
 
+        if (searched)
+            addModuleProbe(filename, -1, -1);
         return null;
     }
 

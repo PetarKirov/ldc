@@ -499,6 +499,12 @@ cl::opt<std::string> makeDepsAbsent(
              "import, string import and config file searches probed and "
              "found missing"));
 
+cl::opt<std::string> makeDepsProbes(
+    "makedeps-probes", cl::ZeroOrMore, cl::value_desc("filename"),
+    cl::desc("Write the searches of -makedeps-absent compactly to "
+             "<filename>: the search roots, and for each import and string "
+             "import the root and candidate it resolved to, or none"));
+
 cl::opt<std::string> makeDepsDigests(
     "makedeps-digests", cl::ZeroOrMore, cl::value_desc("filename"),
     cl::desc("Write each module dependency once to <filename>, with the "
