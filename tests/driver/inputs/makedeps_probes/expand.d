@@ -10,11 +10,17 @@ import std.file : readText;
 import std.stdio : writeln;
 import std.string : lineSplitter;
 
+// As the compiler's FileName.combine joins them: a separator after a root
+// that does not end in one (on Windows a backslash, and none after a drive's `:`).
 string combine(string dir, string name)
 {
     if (!dir.length)
         return name;
-    return dir.endsWith("/") ? dir ~ name : dir ~ "/" ~ name;
+    const last = dir[$ - 1];
+    version (Windows)
+        return last == '/' || last == '\\' || last == ':' ? dir ~ name : dir ~ "\\" ~ name;
+    else
+        return last == '/' ? dir ~ name : dir ~ "/" ~ name;
 }
 
 bool[string] expandProbes(string text)
