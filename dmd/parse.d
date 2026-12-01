@@ -537,18 +537,28 @@ class Parser(AST, Lexer = dmd.lexer.Lexer) : Lexer
                     // Skip over unittest block by counting { }
                     Loc loc = token.loc;
                     int braces = 0;
+                    version (IN_LLVM) Loc openloc;
                     while (1)
                     {
                         nextToken();
                         switch (token.value)
                         {
                         case TOK.leftCurly:
+                            version (IN_LLVM)
+                                if (braces == 0)
+                                    openloc = token.loc;
                             ++braces;
                             continue;
 
                         case TOK.rightCurly:
                             if (--braces)
                                 continue;
+                            version (IN_LLVM)
+                            {
+                                // -makedeps-bodies: a body only lexed
+                                import dmd.deps : recordParsedBody;
+                                recordParsedBody(loc, openloc, token.loc);
+                            }
                             nextToken();
                             break;
 
@@ -2806,14 +2816,26 @@ class Parser(AST, Lexer = dmd.lexer.Lexer) : Lexer
                 check(TOK.semicolon, "invariant");
                 e = new AST.AssertExp(loc, e, msg);
                 auto fbody = new AST.ExpStatement(loc, e);
-                auto f = new AST.InvariantDeclaration(loc, token.loc, stc, null, fbody);
+                version (IN_LLVM)
+                    auto f = new AST.InvariantDeclaration(loc, token.loc, stc, Identifier.generateIdAt("__invariant", loc), fbody);
+                else
+                    auto f = new AST.InvariantDeclaration(loc, token.loc, stc, null, fbody);
                 return f;
             }
             nextToken();
         }
 
+        version (IN_LLVM) const bodyloc = token.loc;
         auto fbody = parseStatement(ParseStatementFlags.curly);
-        auto f = new AST.InvariantDeclaration(loc, token.loc, stc, null, fbody);
+        version (IN_LLVM)
+        {
+            import dmd.deps : recordParsedBody;
+            recordParsedBody(loc, bodyloc, endloc);
+        }
+        version (IN_LLVM)
+            auto f = new AST.InvariantDeclaration(loc, token.loc, stc, Identifier.generateIdAt("__invariant", loc), fbody);
+        else
+            auto f = new AST.InvariantDeclaration(loc, token.loc, stc, null, fbody);
         return f;
     }
 
@@ -2831,7 +2853,13 @@ class Parser(AST, Lexer = dmd.lexer.Lexer) : Lexer
 
         const(char)* begPtr = token.ptr + 1; // skip left curly brace
         const(char)* endPtr = null;
+        version (IN_LLVM) const bodyloc = token.loc;
         AST.Statement sbody = parseStatement(ParseStatementFlags.curly, &endPtr);
+        version (IN_LLVM)
+        {
+            import dmd.deps : recordParsedBody;
+            recordParsedBody(loc, bodyloc, endloc);
+        }
 
         /** Extract unittest body as a string. Must be done eagerly since memory
          will be released by the lexer before doc gen. */
@@ -3042,7 +3070,10 @@ class Parser(AST, Lexer = dmd.lexer.Lexer) : Lexer
                         if (tpl && token.value == TOK.identifier &&
                             (tv == TOK.comma || tv == TOK.rightParenthesis || tv == TOK.dotDotDot))
                         {
-                            Identifier id = Identifier.generateId("__T");
+                            version (IN_LLVM)
+                                Identifier id = Identifier.generateIdAt("__T", token.loc);
+                            else
+                                Identifier id = Identifier.generateId("__T");
                             loc = token.loc;
                             at = new AST.TypeIdentifier(loc, id);
                             if (!*tpl)
@@ -4646,7 +4677,10 @@ class Parser(AST, Lexer = dmd.lexer.Lexer) : Lexer
             if (token.value == TOK.colon && !ident && t.ty != Tfunction)
             {
                 // Unnamed bit field
-                ident = Identifier.generateAnonymousId("BitField");
+                version (IN_LLVM)
+                    ident = Identifier.generateIdAt("__anonBitField", token.loc, true);
+                else
+                    ident = Identifier.generateAnonymousId("BitField");
             }
 
             bool isThis = (t.ty == Tident && (cast(AST.TypeIdentifier)t).ident == Id.This && token.value == TOK.assign);
@@ -5281,7 +5315,10 @@ class Parser(AST, Lexer = dmd.lexer.Lexer) : Lexer
             {
                 // identifier => expression
                 parameterList.parameters = new AST.Parameters();
-                Identifier id = Identifier.generateId("__T");
+                version (IN_LLVM)
+                    Identifier id = Identifier.generateIdAt("__T", token.loc);
+                else
+                    Identifier id = Identifier.generateId("__T");
                 AST.Type t = new AST.TypeIdentifier(loc, id);
                 parameterList.parameters.push(new AST.Parameter(loc, STC.parameter, t, token.ident, null, null));
 
@@ -5351,14 +5388,29 @@ class Parser(AST, Lexer = dmd.lexer.Lexer) : Lexer
             nextToken();
             f.fbody = new AST.ReturnStatement(returnloc, parseExpression());
             f.endloc = token.loc;
+            version (IN_LLVM)
+            {
+                import dmd.deps : recordParsedBody;
+                // A function literal's body is part of an expression, which
+                // `__traits(isSame)` compares and diagnostics print.
+                if (token.value == TOK.semicolon && !f.isFuncLiteralDeclaration())
+                    recordParsedBody(f.loc, returnloc, token.loc);
+            }
             check(TOK.semicolon);
             break;
 
         case TOK.leftCurly:
             if (requireDo)
                 error("missing `do { ... }` after `in` or `out`");
+            version (IN_LLVM) const bodyloc = token.loc;
             f.fbody = parseStatement(0);
             f.endloc = endloc;
+            version (IN_LLVM)
+            {
+                import dmd.deps : recordParsedBody;
+                if (!f.isFuncLiteralDeclaration())
+                    recordParsedBody(f.loc, bodyloc, endloc);
+            }
             break;
 
         case TOK.identifier:
@@ -5371,8 +5423,15 @@ class Parser(AST, Lexer = dmd.lexer.Lexer) : Lexer
 
         case TOK.do_:
             nextToken();
+            version (IN_LLVM) const doloc = token.loc;
             f.fbody = parseStatement(ParseStatementFlags.curly);
             f.endloc = endloc;
+            version (IN_LLVM)
+            {
+                import dmd.deps : recordParsedBody;
+                if (!f.isFuncLiteralDeclaration())
+                    recordParsedBody(f.loc, doloc, endloc);
+            }
             break;
 
             version (none)
@@ -9649,6 +9708,9 @@ class Parser(AST, Lexer = dmd.lexer.Lexer) : Lexer
                 nextToken();
             }
 
+            version (IN_LLVM)
+                if (!id)
+                    id = Identifier.generateIdAt("__anonclass", loc, true);
             auto cd = new AST.ClassDeclaration(loc, id, baseclasses, members, false);
             auto e = new AST.NewAnonClassExp(loc, placement, thisexp, cd, arguments);
             return e;

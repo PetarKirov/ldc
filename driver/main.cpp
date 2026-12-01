@@ -90,6 +90,7 @@ void generateJson(Modules *modules);
 // In dmd/deps.d
 void addAbsentDep(const char *path);
 extern const char *makeDepsDigestsFile;
+extern const char *makeDepsBodiesFile;
 
 // For dmd/deps.d: the BLAKE3 digest of `length` bytes at `data`, into the 32
 // bytes at `digest`.
@@ -412,6 +413,9 @@ void parseCommandLine(Strings &sourceFiles) {
     }
     makeDepsDigestsFile = opts::dupPathString(makeDepsDigests).ptr;
   }
+
+  if (!makeDepsBodies.empty())
+    makeDepsBodiesFile = opts::dupPathString(makeDepsBodies).ptr;
 
   if (!makeDepsAbsent.empty()) {
     global.params.makeDepsAbsent.doOutput = true;

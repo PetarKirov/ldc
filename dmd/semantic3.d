@@ -240,6 +240,12 @@ private extern(C++) final class Semantic3Visitor : Visitor
         import dmd.root.string : toDString;
         timeTraceBeginEvent(TimeTraceEventType.sema3);
         scope (exit) timeTraceEndEvent(TimeTraceEventType.sema3, funcdecl);
+        version (IN_LLVM)
+        {
+            // -makedeps-bodies: the compilation reads this body
+            import dmd.deps : markMakeDepsBodyRead;
+            markMakeDepsBodyRead(funcdecl);
+        }
 
         VarDeclaration _arguments = null;
 

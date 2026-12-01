@@ -646,3 +646,178 @@ void writeMakeDepsDigests(ref OutBuffer buf, const ref Param params)
     }
 }
 }
+
+version (IN_LLVM)
+{
+/**
+ * `-makedeps-bodies=<file>`: the file to write, or `null`.
+ *
+ * For each module the compilation imported without compiling it, it lists
+ * the function bodies the compilation never read: neither analysed them
+ * (to compile, evaluate at compile time, infer attributes or a return type,
+ * or instantiate a template), nor inspected them to decide on inlining. It
+ * parsed them, and nothing else. Each is a byte range of the module's
+ * file, from the body's first token (`{`, or the `=>` of a shortened
+ * function) to its last (`}`, or the `;` after a shortened function's
+ * expression), both included:
+ * ---
+ * module <path>
+ * <first byte> <last byte>
+ * ---
+ * Only the outermost such body is listed: a body inside one is not, nor one
+ * inside a body the compilation read. A body read in any copy of its
+ * declaration (a template instance, a `static foreach` iteration, a mixin
+ * template) is read. A function literal's body is never listed, nor one that
+ * a string mixin produced or that follows a `#line` directive: its location
+ * need not name a byte of the module's file.
+ *
+ * A build tool can then key a dependent compilation on the module with
+ * these bodies masked: an edit inside one of them leaves the compilation's
+ * output unchanged, as long as the edit moves nothing outside them and
+ * the body still parses.
+ */
+extern (C++) __gshared const(char)* makeDepsBodiesFile;
+
+
+import dmd.func : FuncDeclaration;
+
+private struct ParsedBody
+{
+    const(char)* name; // the file name its first token's location gives
+    uint decl;         // the byte offset of its function's declaration
+    uint first;        // the byte offset of its first token
+    uint last;         // the byte offset of its last token
+}
+
+private __gshared ParsedBody[] parsedBodies;
+// The bodies read, by the file name their functions' locations give and the
+// byte offset of each function's declaration: a declaration's location is
+// the same in every copy of it, while semantic analysis may wrap its body in
+// another statement (a constructor's in a `try`) before it reads it.
+private __gshared bool[uint][string] bodiesRead;
+
+/**
+ * Record, for `-makedeps-bodies`, a function body the parser read. A
+ * function literal's is not recorded: it is part of an expression, which
+ * `__traits(isSame)` compares and diagnostics print.
+ * Params:
+ *   decl = the location of its function's declaration
+ *   first = the location of its first token
+ *   last = the location of its last token
+ */
+extern (D) void recordParsedBody(Loc decl, Loc first, Loc last)
+{
+    const Loc none;
+    if (!makeDepsBodiesFile || decl == none || first == none || last == none)
+        return;
+    // After a `#line` directive, a location need not name its bytes.
+    if (decl.afterLineDirective() || first.afterLineDirective() || last.afterLineDirective())
+        return;
+    const name = first.filename;
+    if (!name)
+        return;
+    parsedBodies ~= ParsedBody(name, decl.fileOffset, first.fileOffset, last.fileOffset);
+}
+
+/**
+ * Record, for `-makedeps-bodies`, that the compilation read the body of
+ * `fd`: it analyses or inspects it. The body is the one the parser read
+ * for the declaration at `fd`'s location, in whichever copy of it.
+ * Params:
+ *   fd = the function
+ */
+extern (C++) void markMakeDepsBodyRead(FuncDeclaration fd)
+{
+    if (!makeDepsBodiesFile)
+        return;
+    const loc = fd.loc;
+    const Loc none;
+    if (loc == none)
+        return;
+    const name = loc.filename;
+    if (!name)
+        return;
+    // By the name's text: a `#line` directive may name the file again.
+    const key = name.toDString;
+    if (auto offsets = key in bodiesRead)
+        (*offsets)[loc.fileOffset] = true;
+    else
+    {
+        bool[uint] offsets;
+        offsets[loc.fileOffset] = true;
+        bodiesRead[key.idup] = offsets;
+    }
+}
+
+/**
+ * Output the bodies for the -makedeps-bodies switch: for each module the
+ * compilation imported but did not compile, from a D source or interface
+ * file, the outermost bodies it parsed but never read, in source order.
+ * Params:
+ *   buf = outbuffer to write into
+ */
+void writeMakeDepsBodies(ref OutBuffer buf)
+{
+    import dmd.astenums : FileType;
+
+    // Each file's bodies, by the file name their locations give.
+    ParsedBody[][const(char)[]] byFile;
+    foreach (ref b; parsedBodies)
+    {
+        const key = b.name.toDString;
+        if (auto list = key in byFile)
+            *list ~= b;
+        else
+            byFile[key] = [b];
+    }
+    foreach (Module m; Module.amodules)
+    {
+        if (m.isRoot() || (m.filetype != FileType.d && m.filetype != FileType.dhdr))
+            continue;
+        const path = m.srcfile.toString();
+        auto list = path in byFile;
+        if (!list || !list.length)
+            continue;
+        // Source order: the parser records a body once it has read it, so
+        // a nested one comes before the body holding it. Insertion sort:
+        // the bodies of one file are already nearly in order.
+        ParsedBody[] bodies = *list;
+        foreach (i; 1 .. bodies.length)
+        {
+            const b = bodies[i];
+            size_t j = i;
+            for (; j > 0 && bodies[j - 1].first > b.first; --j)
+                bodies[j] = bodies[j - 1];
+            bodies[j] = b;
+        }
+        const read = path in bodiesRead;
+        bool header;
+        long maskedLast = -1;
+        foreach (ref b; bodies)
+        {
+            if (b.first <= maskedLast || b.last < b.first)
+                continue; // inside a body already listed, or read
+            // A body inside a body read was read too: inlining's inspection
+            // walks nested functions' bodies, and analysis analyses them.
+            if (read && b.decl in *read)
+            {
+                if (b.last > maskedLast)
+                    maskedLast = b.last;
+                continue;
+            }
+            if (!header)
+            {
+                buf.writestring("module ");
+                buf.writestring(path);
+                buf.writenl();
+                header = true;
+            }
+            buf.print(b.first);
+            buf.writeByte(' ');
+            buf.print(b.last);
+            buf.writenl();
+            maskedLast = b.last;
+        }
+    }
+}
+}

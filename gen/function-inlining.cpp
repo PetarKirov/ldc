@@ -23,6 +23,9 @@
 #include "gen/recursivevisitor.h"
 #include "gen/uda.h"
 
+// In dmd/deps.d: -makedeps-bodies notes that the compilation read a body.
+void markMakeDepsBodyRead(FuncDeclaration *fd);
+
 using namespace dmd;
 
 namespace {
@@ -152,6 +155,9 @@ bool defineAsExternallyAvailable(FuncDeclaration &fdecl) {
     IF_LOG Logger::println("@weak functions cannot be inlined.");
     return false;
   }
+
+  // From here on, the decision depends on the body: inspecting it reads it.
+  markMakeDepsBodyRead(&fdecl);
 
   if (fdecl.inlining != PINLINE::always && !isInlineCandidate(fdecl))
     return false;

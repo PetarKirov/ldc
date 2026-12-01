@@ -133,6 +133,22 @@ nothrow:
         return this.index - locFileTable[i].startIndex;
     }
 
+    version (IN_LLVM)
+    {
+    /**
+     * Returns: whether a `#line` directive has renamed or renumbered the
+     * lines of this location's file before the lexer reached it: then its
+     * file, line and column need not name its bytes (`-makedeps-bodies`).
+     */
+    bool afterLineDirective() const
+    {
+        if (this.index == 0)
+            return false;
+        const i = fileTableIndex(this.index);
+        return locFileTable[i].substitutions.length > 0;
+    }
+    }
+
     /// Returns: this location as a SourceLoc
     extern (C++) SourceLoc toSourceLoc() const @nogc @safe
     {

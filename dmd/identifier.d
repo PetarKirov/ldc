@@ -210,6 +210,59 @@ nothrow:
         return idPool(buf[], isAnonymous);
     }
 
+    version (IN_LLVM)
+    {
+    /**
+     * Generates an identifier the parser needs, as `<prefix><number>`: or, with
+     * `-makedeps-bodies`, as `<prefix>_L<line>_C<column>`, named by `loc`.
+     *
+     * A function body that `-makedeps-bodies` lists may change without
+     * changing the compilation, as long as it changes nothing outside the
+     * body. A number counts the identifiers generated before it, in every
+     * body the parser read, so a body that generates one more would rename
+     * the identifiers generated after it, in symbol names and debug
+     * information.
+     *
+     * Params:
+     *      prefix      = the identifier's first part
+     *      loc         = where the parser needs it
+     *      isAnonymous = whether it names an anonymous symbol
+     * Returns: the identifier
+     */
+    extern (D) static Identifier generateIdAt(string prefix, Loc loc, bool isAnonymous = false)
+    {
+        import dmd.deps : makeDepsBodiesFile;
+
+        if (!makeDepsBodiesFile)
+            return generateId(prefix, newSuffix, isAnonymous);
+        auto sl = SourceLoc(loc);
+        OutBuffer idBuf;
+        idBuf.writestring(prefix);
+        idBuf.writestring("_L");
+        idBuf.print(sl.line);
+        idBuf.writestring("_C");
+        idBuf.print(sl.column);
+        // After `#line`, another location may give the same line and column,
+        // in this file or one it names: the byte offset tells them apart.
+        if (loc.afterLineDirective())
+        {
+            idBuf.writestring("_O");
+            idBuf.print(loc.fileOffset);
+        }
+        // A string mixin expanded more than once parses one location again.
+        __gshared uint[string] counters;
+        const key = cast(string) (sl.filename ~ "\0" ~ idBuf[]);
+        if (auto pCounter = key in counters)
+        {
+            idBuf.writestring("_");
+            idBuf.print((*pCounter)++);
+        }
+        else
+            counters[key] = 1;
+        return idPool(idBuf[], isAnonymous);
+    }
+    }
+
     /***************************************
      * Generate deterministic named identifier based on a source location,
      * such that the name is consistent across multiple compilations.

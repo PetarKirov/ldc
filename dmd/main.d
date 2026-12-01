@@ -1090,6 +1090,17 @@ else
             if (!writeFile(Loc.initial, makeDepsDigestsFile.toDString, buf[]))
                 fatal();
         }
+
+        // Output the bodies of imported modules the compilation never read
+        import dmd.deps : makeDepsBodiesFile, writeMakeDepsBodies;
+
+        if (makeDepsBodiesFile)
+        {
+            OutBuffer buf;
+            writeMakeDepsBodies(buf);
+            if (!writeFile(Loc.initial, makeDepsBodiesFile.toDString, buf[]))
+                fatal();
+        }
     }
 
     if (global.warnings)

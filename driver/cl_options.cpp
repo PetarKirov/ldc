@@ -511,6 +511,12 @@ cl::opt<std::string> makeDepsDigests(
              "BLAKE3 digest of the bytes the compilation read from it (needs "
              "-makedeps)"));
 
+cl::opt<std::string> makeDepsBodies(
+    "makedeps-bodies", cl::ZeroOrMore, cl::value_desc("filename"),
+    cl::desc("Write to <filename> the function bodies of each imported, "
+             "uncompiled module that the compilation parsed but never read: "
+             "never analysed, evaluated or inspected for inlining"));
+
 cl::opt<bool> m32bits("m32", cl::desc("32 bit target"), cl::ZeroOrMore);
 
 cl::opt<bool> m64bits("m64", cl::desc("64 bit target"), cl::ZeroOrMore);

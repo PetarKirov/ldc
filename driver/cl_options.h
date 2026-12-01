@@ -80,6 +80,7 @@ extern cl::opt<std::string> makeDeps;
 extern cl::opt<std::string> makeDepsAbsent;
 extern cl::opt<std::string> makeDepsProbes;
 extern cl::opt<std::string> makeDepsDigests;
+extern cl::opt<std::string> makeDepsBodies;
 extern cl::opt<std::string> cacheDir;
 extern cl::list<std::string> linkerSwitches;
 extern cl::list<std::string> ccSwitches;
